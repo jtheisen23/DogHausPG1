@@ -150,24 +150,110 @@ function buildFilters() {
   }
   $('f-grain').addEventListener('change', (e) => { state.grain = e.target.value; update(); });
 
-  const chips = $('f-locations');
-  if (allLocations.length < 2) chips.parentElement.hidden = true;
-  chips.replaceChildren(
-    ...allLocations.map((l) =>
-      h('button', {
-        type: 'button', class: 'chip', dataset: { id: l.id },
-        style: { '--dot': `var(--s${(l.colorIndex % 8) + 1})` },
-        onclick: (e) => {
-          const id = l.id;
-          if (e.altKey || e.metaKey) state.locs = [id]; // alt/cmd-click = only this one
-          else if (state.locs.includes(id)) { if (state.locs.length > 1) state.locs = state.locs.filter((x) => x !== id); }
-          else state.locs = allLocations.map((x) => x.id).filter((x) => x === id || state.locs.includes(x));
-          update();
-        },
-        title: 'Click to toggle · Alt/⌘-click to show only this location',
-      }, h('span', { class: 'dot' }), l.name)),
-    allLocations.length > 2 ? h('button', { type: 'button', class: 'chip', onclick: () => { state.locs = allLocations.map((l) => l.id); update(); } }, 'All') : null,
-  );
+  buildLocationPicker();
+
+  // Phones: filters fold behind a summary button.
+  $('filters-toggle').addEventListener('click', () => setFiltersOpen(!$('filters').classList.contains('open')));
+}
+
+function setFiltersOpen(open) {
+  $('filters').classList.toggle('open', open);
+  $('filters-toggle').setAttribute('aria-expanded', String(open));
+  $('filters-toggle-text').textContent = open ? 'Done' : 'Filters';
+}
+
+// ---------------------------------------------------------------------------
+// Location dropdown: "All locations" first, then each location. Clicking a
+// name shows only that location; its checkbox adds it to or removes it from
+// the selection, so several can still be combined.
+// ---------------------------------------------------------------------------
+const locColor = (l) => `var(--s${(l.colorIndex % 8) + 1})`;
+const allLocationIds = () => allLocations.map((l) => l.id);
+let locPicker = null;
+
+function locSummary() {
+  if (state.locs.length === allLocations.length) return 'All locations';
+  if (state.locs.length === 1) return allLocations.find((l) => l.id === state.locs[0])?.name || state.locs[0];
+  return `${state.locs.length} locations`;
+}
+
+function buildLocationPicker() {
+  const root = $('f-locations');
+  if (allLocations.length < 2) { $('f-locations-field').hidden = true; return; }
+
+  const button = h('button', {
+    type: 'button', class: 'select-btn', 'aria-haspopup': 'true', 'aria-expanded': 'false', 'aria-controls': 'f-loc-menu',
+    onclick: () => (menu.hidden ? open() : close()),
+    onkeydown: (e) => { if (e.key === 'ArrowDown') { e.preventDefault(); open(); } },
+  });
+  const choose = (locs) => { state.locs = locs; close(true); update(); };
+  const allBtn = h('button', { type: 'button', class: 'loc-option loc-all', onclick: () => choose(allLocationIds()) },
+    h('span', { class: 'tick', 'aria-hidden': 'true' }), 'All locations');
+  const rows = allLocations.map((l) => {
+    const cb = h('input', {
+      type: 'checkbox',
+      'aria-label': `Include ${l.name}`,
+      onchange: () => {
+        const ids = cb.checked ? [...state.locs, l.id] : state.locs.filter((x) => x !== l.id);
+        if (!ids.length) { cb.checked = true; return; } // keep at least one
+        state.locs = allLocationIds().filter((x) => ids.includes(x));
+        update();
+      },
+    });
+    const name = h('button', { type: 'button', class: 'loc-option', title: `Show only ${l.name}`, onclick: () => choose([l.id]) },
+      h('span', { class: 'dot', style: { '--dot': locColor(l) } }), h('span', { class: 'loc-name' }, l.name));
+    return { id: l.id, cb, name, el: h('div', { class: 'loc-row' }, h('label', { class: 'loc-check' }, cb), name) };
+  });
+  const menu = h('div', { class: 'loc-menu', id: 'f-loc-menu', hidden: true, onkeydown: (e) => {
+    const items = [allBtn, ...rows.map((r) => r.name)];
+    const i = items.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const next = i < 0 ? 0 : (i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+      items[next].focus();
+    }
+  } },
+  allBtn,
+  h('div', { class: 'loc-sep', role: 'separator' }),
+  rows.map((r) => r.el),
+  h('div', { class: 'loc-hint muted small' }, 'Click a name to show only it · tick boxes to combine'));
+
+  function open() {
+    menu.hidden = false;
+    button.setAttribute('aria-expanded', 'true');
+    (state.locs.length === allLocations.length ? allBtn : rows.find((r) => state.locs.includes(r.id))?.name || allBtn).focus();
+  }
+  function close(focusButton) {
+    if (menu.hidden) return;
+    menu.hidden = true;
+    button.setAttribute('aria-expanded', 'false');
+    if (focusButton) button.focus();
+  }
+  document.addEventListener('pointerdown', (e) => { if (!root.contains(e.target)) close(); });
+  root.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(true); });
+  root.addEventListener('focusout', (e) => { if (e.relatedTarget && !root.contains(e.relatedTarget)) close(); });
+
+  root.replaceChildren(button, menu);
+  locPicker = { button, allBtn, rows };
+}
+
+function syncLocationPicker() {
+  if (!locPicker) return;
+  const { button, allBtn, rows } = locPicker;
+  const all = state.locs.length === allLocations.length;
+  const selected = allLocations.filter((l) => state.locs.includes(l.id));
+  allBtn.setAttribute('aria-pressed', String(all));
+  for (const r of rows) {
+    const on = state.locs.includes(r.id);
+    r.cb.checked = on;
+    r.cb.disabled = on && state.locs.length === 1; // the last one can't be unticked
+    r.name.setAttribute('aria-pressed', String(!all && state.locs.length === 1 && on));
+  }
+  const dots = all ? null : h('span', { class: 'dots', 'aria-hidden': 'true' },
+    selected.slice(0, 4).map((l) => h('span', { class: 'dot', style: { '--dot': locColor(l) } })));
+  button.replaceChildren(...[dots, h('span', { class: 'select-btn-text' }, locSummary()), h('span', { class: 'caret', 'aria-hidden': 'true' }, '▾')].filter(Boolean));
+  button.title = selected.map((l) => l.name).join(', ');
+  button.setAttribute('aria-label', `Locations: ${all ? 'all' : selected.map((l) => l.name).join(', ')}`);
 }
 
 function syncFilters() {
@@ -180,26 +266,69 @@ function syncFilters() {
   $('f-end').value = state.end;
   $('f-cstart').value = state.cstart;
   $('f-cend').value = state.cend;
-  for (const chip of $('f-locations').querySelectorAll('.chip[data-id]')) {
-    chip.setAttribute('aria-pressed', String(state.locs.includes(chip.dataset.id)));
-  }
+  syncLocationPicker();
   const { current, compare } = resolvedPeriods();
-  $('period-label').replaceChildren(
+  $('period-label').replaceChildren(...[
     h('div', {}, h('b', {}, fmtRange(current))),
     compare ? h('div', {}, `vs ${fmtRange(compare)}`) : null,
-  );
+  ].filter(Boolean));
+  const presetLabel = state.preset === 'custom' ? 'Custom dates' : PRESETS.find(([k]) => k === state.preset)?.[1];
+  $('filters-summary-main').textContent = allLocations.length > 1 ? `${presetLabel} · ${locSummary()}` : presetLabel;
+  $('filters-summary-sub').textContent = current?.start ? `${fmtRange(current)}${compare ? ` vs ${fmtRange(compare)}` : ''}` : 'Pick a start and end date';
   // Filters don't apply on the admin tab.
-  document.querySelector('.filters').hidden = state.tab === 'admin';
+  $('filters').hidden = state.tab === 'admin';
 }
 
 function buildTabs() {
   const tabs = $('tabs');
   tabs.replaceChildren(...visibleTabs().map((t) =>
-    h('button', { class: 'tab', role: 'tab', type: 'button', dataset: { id: t.id }, onclick: () => { state.tab = t.id; update(); } }, t.label)));
+    h('button', {
+      class: 'tab', role: 'tab', type: 'button', dataset: { id: t.id },
+      onclick: () => {
+        if (state.tab === t.id) return;
+        state.tab = t.id;
+        setFiltersOpen(false);
+        // The tabs stay on screen while scrolling, so a new tab can be opened
+        // from far down the page: start it at the top of its content.
+        const top = $('topbar').offsetHeight;
+        if (window.scrollY > top) window.scrollTo({ top });
+        update();
+      },
+    }, t.label)));
+  tabs.addEventListener('scroll', syncTabFades, { passive: true });
+  window.addEventListener('resize', syncTabFades);
+}
+
+/** Fades the tab strip's edge where more tabs are scrolled out of view (phones). */
+function syncTabFades() {
+  const tabs = $('tabs');
+  tabs.classList.toggle('fade-l', tabs.scrollLeft > 4);
+  tabs.classList.toggle('fade-r', tabs.scrollLeft + tabs.clientWidth < tabs.scrollWidth - 4);
 }
 
 function syncTabs() {
-  for (const b of $('tabs').children) b.setAttribute('aria-selected', String(b.dataset.id === state.tab));
+  const tabs = $('tabs');
+  let active = null;
+  for (const b of tabs.children) {
+    const on = b.dataset.id === state.tab;
+    b.setAttribute('aria-selected', String(on));
+    if (on) active = b;
+  }
+  // Keep the selected tab visible in the scrolling tab strip.
+  if (active && (active.offsetLeft < tabs.scrollLeft || active.offsetLeft + active.offsetWidth > tabs.scrollLeft + tabs.clientWidth)) {
+    tabs.scrollLeft = Math.max(0, active.offsetLeft - 24);
+  }
+  syncTabFades();
+}
+
+/**
+ * The controls bar sticks to the top of the screen: it gets a shadow once the
+ * header has scrolled away, and cards scrolled into view stop below it.
+ */
+function initStickyControls() {
+  const controls = $('controls');
+  new IntersectionObserver(([e]) => controls.classList.toggle('stuck', !e.isIntersecting)).observe($('topbar'));
+  new ResizeObserver(() => document.documentElement.style.setProperty('--controls-h', `${controls.offsetHeight}px`)).observe(controls);
 }
 
 // ---------------------------------------------------------------------------
@@ -320,12 +449,13 @@ async function boot() {
     const { locations } = await request('/api/locations');
     allLocations = locations.map((l, i) => ({ ...l, colorIndex: i }));
   } catch (err) {
-    document.querySelector('.filters').hidden = true;
+    $('filters').hidden = true;
     $('view').replaceChildren(h('div', { class: 'card error' }, err.message));
     return;
   }
 
   $('user-badge').replaceChildren(h('b', {}, user.name || user.email), ` · ${user.isAdmin ? 'Admin' : 'Viewer'}`);
+  $('sign-out').title = `Signed in as ${user.email}`;
   const lastSync = allLocations.map((l) => l.last_synced_at).filter(Boolean).sort().pop();
   const lastDate = allLocations.map((l) => l.last_business_date).filter(Boolean).sort().pop();
   const when = (iso) => new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
@@ -333,16 +463,18 @@ async function boot() {
     // Yesterday is only final once re-synced after the day ended; until then
     // late orders (the dinner rush) may be missing.
     const withYesterday = allLocations.filter((l) => l.yesterday_synced_at);
-    const yesterdayNote = !withYesterday.length
-      ? ''
-      : withYesterday.every((l) => l.yesterday_complete)
-        ? ' · yesterday final ✓'
-        : ` · yesterday not final yet (updated ${when(withYesterday.map((l) => l.yesterday_synced_at).sort()[0])})`;
-    $('freshness').textContent = `Data through ${fmtDateLong(lastDate)}${lastSync ? ` · synced ${when(lastSync)}` : ''}${yesterdayNote}`;
+    const final = withYesterday.length && withYesterday.every((l) => l.yesterday_complete);
+    const pending = withYesterday.length && !final;
+    const yesterdayNote = !withYesterday.length ? '' : final ? ' · yesterday final ✓' : ' · yesterday not final yet';
+    const el = $('freshness');
+    el.textContent = `Data through ${fmtDateLong(lastDate)}${lastSync ? ` · synced ${when(lastSync)}` : ''}${yesterdayNote}`;
+    el.title = pending
+      ? `Yesterday's late orders may still be missing (last updated ${when(withYesterday.map((l) => l.yesterday_synced_at).sort()[0])}).`
+      : el.textContent;
   }
 
   if (!allLocations.length && !user.isAdmin) {
-    document.querySelector('.filters').hidden = true;
+    $('filters').hidden = true;
     $('view').replaceChildren(h('div', { class: 'card empty' }, 'Your account has no locations assigned yet. Ask an admin to grant access.'));
     return;
   }
@@ -350,6 +482,7 @@ async function boot() {
   state = readState();
   buildFilters();
   buildTabs();
+  initStickyControls();
   window.addEventListener('hashchange', () => {
     state = readState();
     syncFilters();

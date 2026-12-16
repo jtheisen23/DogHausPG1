@@ -106,6 +106,8 @@ export const fmtWeekday = (s) => weekdayName.format(toDate(s));
 export function fmtRange(p) {
   if (!p) return '';
   if (p.start === p.end) return `${fmtWeekday(p.start)} ${fmtDateLong(p.start)}`;
+  // "Nov 16 – Dec 15, 2026": the year is only repeated when the range crosses one.
+  if (p.start.slice(0, 4) === p.end.slice(0, 4)) return `${fmtDate(p.start)} – ${fmtDateLong(p.end)}`;
   return `${fmtDateLong(p.start)} – ${fmtDateLong(p.end)}`;
 }
 
