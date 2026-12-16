@@ -11,7 +11,7 @@
   <script src="/app.js" type="module"></script>
 </head>
 <body>
-  <header class="topbar">
+  <header class="topbar" id="topbar">
     <div class="brand">
       <img src="/logo.png" alt="Dog Haus" width="44" height="44">
       <div class="brand-text">
@@ -20,56 +20,70 @@
       </div>
     </div>
     <div class="topbar-right">
-      <span id="freshness" class="muted small"></span>
+      <span id="freshness" class="freshness"></span>
       <div id="theme-toggle" class="seg theme-seg" role="group" aria-label="Color theme">
-        <button type="button" data-theme="light" title="Light mode">
+        <button type="button" data-theme="light" title="Light mode" aria-label="Light mode">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.5"/><path d="M12 1.5v3M12 19.5v3M1.5 12h3M19.5 12h3M4.6 4.6l2.1 2.1M17.3 17.3l2.1 2.1M4.6 19.4l2.1-2.1M17.3 6.7l2.1-2.1" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>
-          Light
         </button>
-        <button type="button" data-theme="dark" title="Dark mode">
+        <button type="button" data-theme="dark" title="Dark mode" aria-label="Dark mode">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
-          Dark
         </button>
-        <button type="button" data-theme="auto" title="Match your device setting">Auto</button>
+        <button type="button" data-theme="auto" title="Match your device setting" aria-label="Match your device setting">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5" stroke="currentColor" stroke-width="2" fill="none"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z"/></svg>
+        </button>
       </div>
       <span id="user-badge" class="user-badge"></span>
-      <a class="muted small" href="/cdn-cgi/access/logout">Sign out</a>
+      <a id="sign-out" class="muted small" href="/cdn-cgi/access/logout">Sign out</a>
     </div>
   </header>
 
-  <nav class="tabs" id="tabs" role="tablist"></nav>
+  <!-- Tabs and filters stay on screen while the page scrolls. -->
+  <div class="controls" id="controls">
+    <nav class="tabs" id="tabs" role="tablist"></nav>
 
-  <section class="filters" aria-label="Filters">
-    <label class="field">
-      <span>Date range</span>
-      <select id="f-preset"></select>
-    </label>
-    <span id="f-custom" class="field-group" hidden>
-      <label class="field"><span>From</span><input type="date" id="f-start"></label>
-      <label class="field"><span>To</span><input type="date" id="f-end"></label>
-    </span>
-    <label class="field">
-      <span>Compare to</span>
-      <select id="f-compare"></select>
-    </label>
-    <span id="f-ccustom" class="field-group" hidden>
-      <label class="field"><span>From</span><input type="date" id="f-cstart"></label>
-      <label class="field"><span>To</span><input type="date" id="f-cend"></label>
-    </span>
-    <label class="field">
-      <span>Group by</span>
-      <select id="f-grain">
-        <option value="day">Day</option>
-        <option value="week">Week</option>
-        <option value="month">Month</option>
-      </select>
-    </label>
-    <div class="field">
-      <span>Locations</span>
-      <div id="f-locations" class="chips" role="group" aria-label="Locations"></div>
-    </div>
-    <div id="period-label" class="period-label muted small"></div>
-  </section>
+    <section class="filters" id="filters" aria-label="Filters">
+      <!-- Phones: the filters fold behind this summary button. -->
+      <button type="button" id="filters-toggle" class="filters-toggle" aria-expanded="false" aria-controls="filters-panel">
+        <span class="filters-summary">
+          <b id="filters-summary-main"></b>
+          <span id="filters-summary-sub" class="muted small"></span>
+        </span>
+        <span class="filters-toggle-cta"><span id="filters-toggle-text">Filters</span> <span class="caret" aria-hidden="true">▾</span></span>
+      </button>
+
+      <div id="filters-panel" class="filters-panel">
+        <label class="field">
+          <span>Dates</span>
+          <select id="f-preset"></select>
+        </label>
+        <span id="f-custom" class="field-group" hidden>
+          <label class="field"><span>From</span><input type="date" id="f-start"></label>
+          <label class="field"><span>To</span><input type="date" id="f-end"></label>
+        </span>
+        <label class="field">
+          <span>Compare to</span>
+          <select id="f-compare"></select>
+        </label>
+        <span id="f-ccustom" class="field-group" hidden>
+          <label class="field"><span>From</span><input type="date" id="f-cstart"></label>
+          <label class="field"><span>To</span><input type="date" id="f-cend"></label>
+        </span>
+        <label class="field">
+          <span>Group by</span>
+          <select id="f-grain">
+            <option value="day">Day</option>
+            <option value="week">Week</option>
+            <option value="month">Month</option>
+          </select>
+        </label>
+        <div class="field" id="f-locations-field">
+          <span id="f-locations-label">Locations</span>
+          <div id="f-locations" class="loc-picker"></div>
+        </div>
+      </div>
+      <div id="period-label" class="period-label muted small"></div>
+    </section>
+  </div>
 
   <main id="view" class="view" aria-live="polite"></main>
 

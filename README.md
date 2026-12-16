@@ -21,9 +21,16 @@ the same days previous week (ranges longer than a week go back as many whole wee
 not to overlap), the same calendar dates last year, the same period last year matched by weekday (a
 Saturday is compared with a Saturday), or a custom range. The default is the same days previous week
 until every store has a year of sales, then the same period last year by weekday. You can also group by
-day/week/month and pick locations (Alt/⌘-click shows only that location). The filters are saved
-in the URL, so a bookmarked or shared link opens the same view. Every table can be sorted and
-exported to CSV. Light and dark mode are both supported.
+day/week/month and pick locations from the **Locations** dropdown: *All locations* first, then
+each location. Clicking a name shows only that location; tick the boxes beside names to combine
+several. The tabs and filters stay at the top of the screen while you scroll; on a phone the
+filters fold behind a summary button. The filters are saved in the URL, so a bookmarked or shared
+link opens the same view. Every table can be sorted and exported to CSV, and its first column
+stays put when a wide table scrolls sideways. Light and dark mode are both supported.
+
+The KPI tiles are grouped into Sales, Discounts and Labor, and each has a small trend line for the
+selected dates (dashed: the comparison period). On Overview and Labor, clicking a tile shows that
+metric in the trend chart below it.
 
 ## Architecture
 

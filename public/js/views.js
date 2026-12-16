@@ -35,23 +35,125 @@ function csvButton(getTable) {
   return h('button', { class: 'btn', type: 'button', onclick: () => getTable().exportCsv() }, 'Export CSV');
 }
 
-/** KPI tile. `better`: 'up' (default), 'down' (e.g. labor %), or 'none'. `mode`: 'pct' change or 'pts' for rates. */
-function kpi(label, value, prev, { format, better = 'up', mode = 'pct', hasCompare }) {
+/**
+ * KPI tile. `better`: 'up' (default), 'down' (e.g. labor %), or 'none'. `mode`: 'pct' change or 'pts' for rates.
+ * `spark`: { cur: number[], cmp?: number[] } adds a small trend line (current solid, comparison dashed).
+ * `metric`: makes the tile a button that picks that metric for the tab's trend chart (see kpiGroups).
+ */
+function kpi(label, value, prev, { format, better = 'up', mode = 'pct', hasCompare, spark, metric }) {
   let delta = null;
   if (hasCompare) {
     const d = mode === 'pts' ? (value !== null && prev !== null ? value - prev : null) : change(value, prev);
     if (d === null || !Number.isFinite(d)) {
-      delta = h('div', { class: 'delta' }, h('span', { class: 'muted' }, 'no comparison data'));
+      delta = h('span', { class: 'delta' }, h('span', { class: 'muted' }, 'no comparison data'));
     } else {
       const flat = Math.abs(d) < 0.0005;
       const good = better === 'none' || flat ? null : better === 'up' ? d > 0 : d < 0;
       const cls = good === null ? 'flat' : good ? 'good' : 'bad';
-      delta = h('div', { class: 'delta' },
+      delta = h('span', { class: 'delta' },
         h('span', { class: `chg ${cls}` }, flat ? null : svgIcon(d > 0 ? ICON_UP : ICON_DOWN), mode === 'pts' ? fmt.pts(d) : fmt.signedPct(d)),
         h('span', {}, `vs ${format(prev)}`));
     }
   }
-  return h('div', { class: 'card kpi' }, h('div', { class: 'label' }, label), h('div', { class: 'value' }, format(value)), delta);
+  const parts = [
+    h('span', { class: 'label' }, label),
+    h('span', { class: 'value' }, format(value)),
+    delta,
+    spark ? sparkline(spark, format) : null,
+  ];
+  return metric
+    ? h('button', { type: 'button', class: 'kpi selectable', dataset: { metric }, 'aria-pressed': 'false', title: `Chart ${label.toLowerCase()} below` }, parts)
+    : h('div', { class: 'kpi' }, parts);
+}
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+/** An SVG element. Children may be nodes, strings or numbers (0 included); null/undefined are skipped. */
+function svgEl(tag, attrs, ...children) {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) if (v !== null && v !== undefined) el.setAttribute(k, v);
+  el.append(...children.filter((c) => c !== null && c !== undefined && c !== false));
+  return el;
+}
+
+/** A small trend line for a KPI tile; both lines share one scale. Null values leave gaps. */
+function sparkline({ cur, cmp }, format) {
+  const ok = (v) => v !== null && v !== undefined && Number.isFinite(v);
+  const points = cur.filter(ok);
+  if (points.length < 2) return null;
+  const all = [...points, ...(cmp || []).filter(ok)];
+  const min = Math.min(...all);
+  const max = Math.max(...all);
+  const n = cur.length;
+  const x = (i) => ((i / (n - 1)) * 100).toFixed(2);
+  const y = (v) => (max === min ? 16 : 3 + (1 - (v - min) / (max - min)) * 26).toFixed(2);
+  const path = (data) => {
+    let d = '';
+    let pen = false;
+    data.slice(0, n).forEach((v, i) => {
+      if (!ok(v)) { pen = false; return; }
+      d += `${pen ? 'L' : 'M'}${x(i)},${y(v)}`;
+      pen = true;
+    });
+    return d;
+  };
+  const lo = Math.min(...points);
+  const hi = Math.max(...points);
+  const desc = `Trend over the period: low ${format(lo)}, high ${format(hi)}`;
+  return svgEl('svg', { class: 'spark', viewBox: '0 0 100 32', preserveAspectRatio: 'none', role: 'img', 'aria-label': desc },
+    svgEl('title', {}, desc),
+    cmp ? svgEl('path', { class: 'spark-cmp', d: path(cmp) }) : null,
+    svgEl('path', { class: 'spark-cur', d: path(cur) }));
+}
+
+// KPI panels lay their tiles out in as many columns as fit (all in one row,
+// else two rows, else two per row), so tiles never end up too narrow.
+const kpiCellSets = new Set();
+const kpiObserver = new ResizeObserver((entries) => {
+  for (const e of entries) {
+    const el = e.target;
+    const n = el.children.length;
+    const w = e.contentRect.width;
+    const cols = [n, Math.ceil(n / 2), 2].find((c) => c >= 1 && w / c >= 160) || 1;
+    if (el.dataset.cols !== String(cols)) {
+      el.dataset.cols = cols;
+      el.style.setProperty('--cols', cols);
+    }
+  }
+});
+
+/**
+ * KPI tiles in labelled panels: groups = [{ label?, tiles: [kpi()...] }].
+ * `onSelect(metric)` runs when a selectable tile (one with a `metric`) is clicked.
+ */
+function kpiGroups(groups, { onSelect } = {}) {
+  for (const el of kpiCellSets) if (!el.isConnected) { kpiObserver.unobserve(el); kpiCellSets.delete(el); }
+  const wrap = h('div', {
+    class: 'kpi-groups',
+    onclick: onSelect ? (e) => { const b = e.target.closest('.kpi[data-metric]'); if (b) onSelect(b.dataset.metric); } : null,
+  });
+  for (const g of groups) {
+    const tiles = g.tiles.filter(Boolean);
+    if (!tiles.length) continue;
+    const cells = h('div', { class: 'kpi-cells', dataset: { cols: tiles.length }, style: { '--cols': tiles.length } }, tiles);
+    kpiObserver.observe(cells);
+    kpiCellSets.add(cells);
+    wrap.append(h('section', { class: 'kpi-group', style: { '--n': tiles.length }, 'aria-label': g.label || null },
+      g.label ? h('h2', { class: 'kpi-group-label' }, g.label) : null,
+      cells));
+  }
+  return wrap;
+}
+
+/** Marks the tile for `metric` as the one shown in the trend chart. */
+function markKpi(root, metric) {
+  for (const b of root.querySelectorAll('.kpi[data-metric]')) b.setAttribute('aria-pressed', String(b.dataset.metric === metric));
+}
+
+/** After a tile is clicked, bring its chart into view if it's mostly off screen. */
+function reveal(el) {
+  if (el.getBoundingClientRect().top < window.innerHeight * 0.55) return;
+  const smooth = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+  el.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'start' });
 }
 
 function locCell(ctx, id) {
@@ -102,10 +204,24 @@ const METRICS = {
   orders: { label: 'Orders', calc: (t) => t.orders, fmt: fmt.int },
   avg_check: { label: 'Avg check', calc: (t) => div(t.net_sales, t.orders), fmt: fmt.money2, rate: true },
   guests: { label: 'Guests', calc: (t) => t.guests, fmt: fmt.int },
+  discounts: { label: 'Discounts & comps', calc: (t) => t.discounts, fmt: fmt.money, axis: fmt.moneyShort, needs: 'discounts' },
   discount_pct: { label: 'Discount %', calc: (t) => div(t.discounts, t.gross_sales), fmt: fmt.pct, rate: true, needs: 'discounts' },
+  labor_cost: { label: 'Labor $', calc: (t) => t.cost, fmt: fmt.money, axis: fmt.moneyShort, needs: 'labor' },
   labor_pct: { label: 'Labor %', calc: (t) => div(t.cost, t.net_sales), fmt: fmt.pct, rate: true, needs: 'labor' },
   splh: { label: 'Sales / labor hr', calc: (t) => div(t.net_sales, t.hours), fmt: fmt.money2, rate: true, needs: 'labor' },
 };
+// Labor-tab trend metrics that aren't on the other tabs.
+const LABOR_ONLY = {
+  hours: { label: 'Hours', calc: (t) => t.hours, fmt: fmt.int },
+  overtime: { label: 'OT hours', calc: (t) => t.overtime_hours, fmt: fmt.dec1 },
+  per_guest: { label: 'Labor $ / guest', calc: (t) => div(t.cost, t.guests), fmt: fmt.money2, rate: true },
+};
+
+/** Current and comparison values of a metric per time bucket, for a KPI sparkline. */
+function sparkOf(ctx, rowsCur, rowsCmp, m) {
+  const t = trendSeries(ctx, rowsCur, rowsCmp, m, false);
+  return { cur: t.series[0].data, cmp: t.series[1]?.data };
+}
 const availableMetrics = (user) => Object.entries(METRICS).filter(([, m]) => !m.needs || user.sections[m.needs]);
 
 /**
@@ -255,25 +371,41 @@ export async function overview(ctx) {
   const LC = data.labor && hasCmp ? totals(data.labor.compare, LABOR_FIELDS) : null;
   const o = { hasCompare: hasCmp };
 
-  const tiles = [
-    kpi('Net sales', T.net_sales, C?.net_sales, { ...o, format: fmt.money }),
-    kpi('Orders', T.orders, C?.orders, { ...o, format: fmt.int }),
-    kpi('Avg check', div(T.net_sales, T.orders), C && div(C.net_sales, C.orders), { ...o, format: fmt.money2 }),
-    kpi('Guests', T.guests, C?.guests, { ...o, format: fmt.int }),
-  ];
-  if (user.sections.discounts) {
-    tiles.push(kpi('Discounts & comps', T.discounts, C?.discounts, { ...o, format: fmt.money, better: 'down' }));
-    tiles.push(kpi('Discount % of gross', div(T.discounts, T.gross_sales), C && div(C.discounts, C.gross_sales), { ...o, format: fmt.pct, better: 'down', mode: 'pts' }));
-  }
-  if (L) {
-    tiles.push(kpi('Labor cost', L.cost, LC?.cost, { ...o, format: fmt.money, better: 'down' }));
-    tiles.push(kpi('Labor % of net sales', div(L.cost, T.net_sales), LC && div(LC.cost, C.net_sales), { ...o, format: fmt.pct, better: 'down', mode: 'pts' }));
-    tiles.push(kpi('Sales per labor hour', div(T.net_sales, L.hours), LC && div(C.net_sales, LC.hours), { ...o, format: fmt.money2 }));
-  }
-
-  // Trend chart
   const rowsCur = mergeDaily(data.daily.current, data.laborDaily?.current);
   const rowsCmp = hasCmp ? mergeDaily(data.daily.compare, data.laborDaily?.compare) : null;
+  const spark = (k) => sparkOf(ctx, rowsCur, rowsCmp, METRICS[k]);
+  const t = (k, label, value, prev, opts) => kpi(label, value, prev, { ...o, ...opts, metric: k, spark: spark(k) });
+
+  const groups = [{
+    label: 'Sales',
+    tiles: [
+      t('net_sales', 'Net sales', T.net_sales, C?.net_sales, { format: fmt.money }),
+      t('orders', 'Orders', T.orders, C?.orders, { format: fmt.int }),
+      t('avg_check', 'Avg check', div(T.net_sales, T.orders), C && div(C.net_sales, C.orders), { format: fmt.money2 }),
+      t('guests', 'Guests', T.guests, C?.guests, { format: fmt.int }),
+    ],
+  }];
+  if (user.sections.discounts) {
+    groups.push({
+      label: 'Discounts',
+      tiles: [
+        t('discounts', 'Discounts & comps', T.discounts, C?.discounts, { format: fmt.money, better: 'down' }),
+        t('discount_pct', 'Discount % of gross', div(T.discounts, T.gross_sales), C && div(C.discounts, C.gross_sales), { format: fmt.pct, better: 'down', mode: 'pts' }),
+      ],
+    });
+  }
+  if (L) {
+    groups.push({
+      label: 'Labor',
+      tiles: [
+        t('labor_cost', 'Labor cost', L.cost, LC?.cost, { format: fmt.money, better: 'down' }),
+        t('labor_pct', 'Labor % of net sales', div(L.cost, T.net_sales), LC && div(LC.cost, C.net_sales), { format: fmt.pct, better: 'down', mode: 'pts' }),
+        t('splh', 'Sales per labor hour', div(T.net_sales, L.hours), LC && div(C.net_sales, LC.hours), { format: fmt.money2 }),
+      ],
+    });
+  }
+
+  // Trend chart. Clicking a KPI tile charts that metric.
   const chartEl = chartBox(true);
   const trendSub = h('span');
   const draw = () => {
@@ -303,16 +435,25 @@ export async function overview(ctx) {
   if (!METRICS[overviewState.metric] || (METRICS[overviewState.metric].needs && !user.sections[METRICS[overviewState.metric].needs])) {
     overviewState.metric = 'net_sales';
   }
-  const metricSelect = h('select', { 'aria-label': 'Metric', onchange: (e) => { overviewState.metric = e.target.value; draw(); } },
+  const pick = (k) => {
+    overviewState.metric = k;
+    metricSelect.value = k;
+    markKpi(tiles, k);
+    draw();
+  };
+  const metricSelect = h('select', { 'aria-label': 'Metric', onchange: (e) => pick(e.target.value) },
     availableMetrics(user).map(([k, m]) => h('option', { value: k, selected: k === overviewState.metric }, m.label)));
   const splitSeg = seg([['total', 'Total vs comparison'], ['location', 'By location']], overviewState.split, (v) => { overviewState.split = v; draw(); });
+  const tiles = kpiGroups(groups, { onSelect: (k) => { pick(k); reveal(trendCard); } });
+  markKpi(tiles, overviewState.metric);
+  const trendCard = card('Trend', trendSub, [metricSelect, splitSeg], chartEl);
 
   // Location table
   const table = locationTable(ctx, data, { compact: true });
 
   const node = h('div', {},
-    h('div', { class: 'grid kpis' }, tiles),
-    card('Trend', trendSub, [metricSelect, splitSeg], chartEl),
+    tiles,
+    trendCard,
     card('Locations', subtitle(ctx), csvButton(() => table), table.el),
   );
   later(draw);
@@ -585,12 +726,15 @@ export async function discounts(ctx) {
   const UC = hasCmp ? totals(data.byName.compare, ['uses', 'amount']) : null;
   const o = { hasCompare: hasCmp };
 
-  const tiles = h('div', { class: 'grid kpis' },
-    kpi('Discounts & comps', T.discounts, C?.discounts, { ...o, format: fmt.money, better: 'down' }),
-    kpi('% of gross sales', div(T.discounts, T.gross_sales), C && div(C.discounts, C.gross_sales), { ...o, format: fmt.pct, better: 'down', mode: 'pts' }),
-    kpi('Times applied', U.uses, UC?.uses, { ...o, format: fmt.int, better: 'none' }),
-    kpi('Avg discount', div(U.amount, U.uses), UC && div(UC.amount, UC.uses), { ...o, format: fmt.money2, better: 'none' }),
-  );
+  const dSpark = (m) => sparkOf(ctx, data.daily.current, data.daily.compare, m);
+  const tiles = kpiGroups([{
+    tiles: [
+      kpi('Discounts & comps', T.discounts, C?.discounts, { ...o, format: fmt.money, better: 'down', spark: dSpark(METRICS.discounts) }),
+      kpi('% of gross sales', div(T.discounts, T.gross_sales), C && div(C.discounts, C.gross_sales), { ...o, format: fmt.pct, better: 'down', mode: 'pts', spark: dSpark(METRICS.discount_pct) }),
+      kpi('Times applied', U.uses, UC?.uses, { ...o, format: fmt.int, better: 'none' }),
+      kpi('Avg discount', div(U.amount, U.uses), UC && div(UC.amount, UC.uses), { ...o, format: fmt.money2, better: 'none' }),
+    ],
+  }]);
 
   // By discount name. Rows arrive per (group, Toast name); the table shows one
   // row per group that expands into its Toast names, and charts use groups only.
@@ -782,42 +926,54 @@ export async function labor(ctx) {
   const SC = hasSales && hasCmp ? totals(data.sales.compare, ['net_sales', 'guests']) : null;
   const o = { hasCompare: hasCmp };
 
-  const tiles = [
-    kpi('Labor cost', L.cost, LC?.cost, { ...o, format: fmt.money, better: 'down' }),
-    kpi('Hours', L.hours, LC?.hours, { ...o, format: fmt.int, better: 'none' }),
-    kpi('Overtime hours', L.overtime_hours, LC?.overtime_hours, { ...o, format: fmt.dec1, better: 'down' }),
-  ];
-  if (hasSales) {
-    tiles.unshift(kpi('Labor % of net sales', div(L.cost, S.net_sales), SC && div(LC.cost, SC.net_sales), { ...o, format: fmt.pct, better: 'down', mode: 'pts' }));
-    tiles.push(kpi('Sales per labor hour', div(S.net_sales, L.hours), SC && div(SC.net_sales, LC.hours), { ...o, format: fmt.money2 }));
-    tiles.push(kpi('Labor $ per guest', div(L.cost, S.guests), SC && div(LC.cost, SC.guests), { ...o, format: fmt.money2, better: 'down' }));
-  }
-
-  // Trend by location (labor %, cost, hours or SPLH)
+  // Trend by location or total. Clicking a KPI tile charts that metric.
+  // One day selected: the chart shows the 7 days ending on it (trendWindow);
+  // the tiles' sparklines always cover the selected dates.
   const trendCtx = win?.ctx || ctx;
   const trendData = win?.data || data;
   const rowsCur = mergeDaily(trendData.sales?.current, trendData.daily.current);
   const rowsCmp = trendCtx.q.compare ? mergeDaily(trendData.sales?.compare, trendData.daily.compare) : null;
-  const trendMetrics = [
-    ...(hasSales ? [['labor_pct', 'Labor %'], ['splh', 'SPLH']] : []),
-    ['cost', 'Labor $'],
-    ['hours', 'Hours'],
-  ];
-  if (!trendMetrics.some(([k]) => k === laborState.metric)) laborState.metric = trendMetrics[0][0];
-  const extra = {
-    cost: { label: 'Labor $', calc: (t) => t.cost, fmt: fmt.money, axis: fmt.moneyShort },
-    hours: { label: 'Hours', calc: (t) => t.hours, fmt: fmt.int },
+  const sparkCur = mergeDaily(data.sales?.current, data.daily.current);
+  const sparkCmp = hasCmp ? mergeDaily(data.sales?.compare, data.daily.compare) : null;
+  const trendMetrics = {
+    ...(hasSales ? { labor_pct: METRICS.labor_pct } : {}),
+    labor_cost: METRICS.labor_cost,
+    hours: LABOR_ONLY.hours,
+    overtime: LABOR_ONLY.overtime,
+    ...(hasSales ? { splh: METRICS.splh, per_guest: LABOR_ONLY.per_guest } : {}),
   };
+  if (!trendMetrics[laborState.metric]) laborState.metric = Object.keys(trendMetrics)[0];
+  const t = (k, label, value, prev, opts) => kpi(label, value, prev, { ...o, ...opts, metric: k, spark: sparkOf(ctx, sparkCur, sparkCmp, trendMetrics[k]) });
+
+  const tiles = [
+    hasSales && t('labor_pct', 'Labor % of net sales', div(L.cost, S.net_sales), SC && div(LC.cost, SC.net_sales), { format: fmt.pct, better: 'down', mode: 'pts' }),
+    t('labor_cost', 'Labor cost', L.cost, LC?.cost, { format: fmt.money, better: 'down' }),
+    t('hours', 'Hours', L.hours, LC?.hours, { format: fmt.int, better: 'none' }),
+    t('overtime', 'Overtime hours', L.overtime_hours, LC?.overtime_hours, { format: fmt.dec1, better: 'down' }),
+    hasSales && t('splh', 'Sales per labor hour', div(S.net_sales, L.hours), SC && div(SC.net_sales, LC.hours), { format: fmt.money2 }),
+    hasSales && t('per_guest', 'Labor $ per guest', div(L.cost, S.guests), SC && div(LC.cost, SC.guests), { format: fmt.money2, better: 'down' }),
+  ];
+
   const trendEl = chartBox(true);
   const split = { v: 'location' };
   const drawTrend = () => {
     window.echarts.getInstanceByDom(trendEl)?.dispose();
-    const m = METRICS[laborState.metric] || extra[laborState.metric];
-    const t = trendSeries(trendCtx, rowsCur, rowsCmp, m, split.v === 'location');
-    lineChart(trendEl, { ...t, format: m.fmt, axisFormat: m.axis || m.fmt, zeroBased: !m.rate });
+    const m = trendMetrics[laborState.metric];
+    const tr = trendSeries(trendCtx, rowsCur, rowsCmp, m, split.v === 'location');
+    lineChart(trendEl, { ...tr, format: m.fmt, axisFormat: m.axis || m.fmt, zeroBased: !m.rate });
   };
-  const metricSeg = seg(trendMetrics, laborState.metric, (v) => { laborState.metric = v; drawTrend(); });
+  const pick = (k) => {
+    laborState.metric = k;
+    metricSelect.value = k;
+    markKpi(kpiNode, k);
+    drawTrend();
+  };
+  const metricSelect = h('select', { 'aria-label': 'Metric', onchange: (e) => pick(e.target.value) },
+    Object.entries(trendMetrics).map(([k, m]) => h('option', { value: k, selected: k === laborState.metric }, m.label)));
   const splitSeg = seg([['location', 'By location'], ['total', 'Total vs comparison']], split.v, (v) => { split.v = v; drawTrend(); });
+  const kpiNode = kpiGroups([{ tiles }], { onSelect: (k) => { pick(k); reveal(trendCard); } });
+  markKpi(kpiNode, laborState.metric);
+  const trendCard = card('Labor trend', `${subtitle(trendCtx)} · by ${trendGrain(trendCtx.q)}`, [metricSelect, splitSeg], trendEl);
 
   // Location table
   const lt = sumBy(data.daily.current, 'location_id', lf);
@@ -916,8 +1072,8 @@ export async function labor(ctx) {
 
   const node = h('div', {},
     hasSales ? null : h('div', { class: 'notice' }, 'Labor % and sales per labor hour are hidden because your account does not include sales access.'),
-    h('div', { class: 'grid kpis' }, tiles),
-    card('Labor trend', `${subtitle(trendCtx)} · by ${trendGrain(trendCtx.q)}`, [metricSeg, splitSeg], trendEl),
+    kpiNode,
+    trendCard,
     card('Labor by location', subtitle(ctx), csvButton(() => locTable), locTable.el),
     card('Labor cost by job', subtitle(ctx), null, jobEl),
     card('Jobs', subtitle(ctx), csvButton(() => jobTable), jobTable.el),
@@ -1013,23 +1169,40 @@ export async function sevenShifts(ctx) {
     return h('div', { class: 'notice' }, 'No 7shifts schedule has been loaded for these locations yet.');
   }
 
-  const tiles = [
-    kpi('Scheduled hours', S.hours, null, { format: fmt.int }),
-    hasActual && kpi('Actual hours', A.hours, null, { format: fmt.int }),
-    hasActual && kpi('Hours over schedule', variance(A.hours, S.hours), null, { format: (v) => (v === null ? '—' : `${v > 0 ? '+' : ''}${fmt.int(v)}`) }),
-    kpi('Scheduled labor $', S.cost, null, { format: fmt.money }),
-    hasActual && kpi('Actual labor $', A.cost, null, { format: fmt.money }),
-    hasSales && kpi('Scheduled labor %', div(S.cost, N.net_sales), null, { format: fmt.pct }),
-    hasSales && hasActual && kpi('Actual labor %', div(A.cost, N.net_sales), null, { format: fmt.pct }),
-  ].filter(Boolean);
-
-  // Daily scheduled vs actual
+  // Daily sparklines over the selected dates.
   const days = eachDate(ctx.q.current.start, ctx.q.current.end);
   const sumDay = (rows, field) => {
     const m = new Map();
     for (const r of rows) m.set(r.business_date, (m.get(r.business_date) || 0) + (r[field] || 0));
     return m;
   };
+  const daily = (rows, field) => { const m = sumDay(rows || [], field); return { cur: days.map((d) => m.get(d) ?? null) }; };
+  const dailyPct = (rows) => {
+    const c = sumDay(rows || [], 'cost');
+    const n = sumDay(data.sales || [], 'net_sales');
+    return { cur: days.map((d) => (c.has(d) ? div(c.get(d), n.get(d)) : null)) };
+  };
+  const tiles = kpiGroups([
+    {
+      label: 'Hours',
+      tiles: [
+        kpi('Scheduled hours', S.hours, null, { format: fmt.int, spark: daily(data.scheduled, 'hours') }),
+        hasActual && kpi('Actual hours', A.hours, null, { format: fmt.int, spark: daily(data.actual, 'hours') }),
+        hasActual && kpi('Hours over schedule', variance(A.hours, S.hours), null, { format: (v) => (v === null ? '—' : `${v > 0 ? '+' : ''}${fmt.int(v)}`) }),
+      ],
+    },
+    {
+      label: 'Labor cost',
+      tiles: [
+        kpi('Scheduled labor $', S.cost, null, { format: fmt.money, spark: daily(data.scheduled, 'cost') }),
+        hasActual && kpi('Actual labor $', A.cost, null, { format: fmt.money, spark: daily(data.actual, 'cost') }),
+        hasSales && kpi('Scheduled labor %', div(S.cost, N.net_sales), null, { format: fmt.pct, spark: dailyPct(data.scheduled) }),
+        hasSales && hasActual && kpi('Actual labor %', div(A.cost, N.net_sales), null, { format: fmt.pct, spark: dailyPct(data.actual) }),
+      ],
+    },
+  ]);
+
+  // Daily scheduled vs actual
   const dailyEl = chartBox(true);
   const drawDaily = () => {
     window.echarts.getInstanceByDom(dailyEl)?.dispose();
@@ -1179,7 +1352,7 @@ export async function sevenShifts(ctx) {
   const node = h('div', {},
     h('div', { class: 'notice' },
       `Scheduled = published 7shifts shifts (open shifts counted separately).${hasActual ? ' Actual = 7shifts time punches.' : ''} Salaried managers' hours are included. Each day's totals match 7shifts' Daily Sales & Labor; the "7shifts adjustment" row is the difference from the role breakdown (mostly salaried pay that 7shifts books differently). Last 7shifts sync ${new Date(synced).toLocaleString()}.`),
-    h('div', { class: 'grid kpis' }, tiles),
+    tiles,
     card(hasActual ? 'Scheduled vs actual by day' : 'Scheduled by day', fmtRange(ctx.q.current), metricSeg, dailyEl),
     card('By location', fmtRange(ctx.q.current), csvButton(() => locTable), locTable.el),
     card('By role', hasActual ? `${fmtRange(ctx.q.current)} · labor jobs roll up under the 7shifts role they're mapped to` : fmtRange(ctx.q.current), csvButton(() => roleTable),
@@ -1386,13 +1559,7 @@ function ordersHeatmapCard(ctx, d) {
 // By hour: demand, staffing & ticket time (one location). An SVG combo chart
 // matching the other brand's dashboard; colors come from the theme's series
 // variables so they follow light/dark: blue ticket time, amber staff, green orders.
-const SVG_NS = 'http://www.w3.org/2000/svg';
-function svgEl(name, attrs, text) {
-  const e = document.createElementNS(SVG_NS, name);
-  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
-  if (text != null) e.textContent = text;
-  return e;
-}
+// (svgEl is defined at the top of this file.)
 const HP = { ticket: 'var(--s2)', staff: 'var(--s8)', orders: 'var(--s7)' };
 
 function hourTip() {
@@ -1504,7 +1671,7 @@ function ticketSection(ctx, ids, data) {
   if (ids.length !== 1) {
     return h('div', { class: 'notice' },
       h('b', {}, 'Ticket time by day & hour and the hourly staffing chart: pick one location. '),
-      'They are shown for one location at a time: Alt/⌘-click a location above to show only that one.');
+      'They are shown for one location at a time: click a location\u2019s name in the Locations menu above to show only that one.');
   }
   const heat = ticketHeatmapCard(data);
   if (heat) return heat;
